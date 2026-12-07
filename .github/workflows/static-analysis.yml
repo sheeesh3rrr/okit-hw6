@@ -1,0 +1,125 @@
+name: static-analysis
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install project and analyzers
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install \
+            "black==24.8.0" \
+            "flake8==5.0.4" \
+            "flake8-cognitive-complexity==0.1.0" \
+            "pyrefly==1.5.2" \
+            "vulture==2.16" \
+            "bandit==1.9.4"
+
+      - name: Prepare report file
+        id: prep
+        run: |
+          mkdir -p reports
+          REPORT=reports/static-analysis.md
+          echo "# Static analysis report" > "$REPORT"
+          echo "" >> "$REPORT"
+          echo "Commit: \`${GITHUB_SHA}\`" >> "$REPORT"
+          echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> "$REPORT"
+          echo "" >> "$REPORT"
+          echo "report_path=$REPORT" >> "$GITHUB_OUTPUT"
+
+      - name: 1. black --check --diff src
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 1. black" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          black --check --diff src 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 2. flake8 src (extend-ignore=CCR001)
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 2. flake8" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          flake8 src 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 3. flake8-cognitive-complexity (CCR001, threshold 7)
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 3. flake8-cognitive-complexity" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          flake8 --select=CCR001 --max-cognitive-complexity=7 src 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 4. pyrefly check
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 4. pyrefly" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          pyrefly check 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 5. vulture src (+ whitelist)
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 5. vulture" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          vulture src vulture_whitelist.py 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 6. bandit -r src
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 6. bandit" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          bandit -r src 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: 7. pytest (only serverless suites)
+        run: |
+          REPORT="${{ steps.prep.outputs.report_path }}"
+          echo "## 7. pytest (serverless)" >> "$REPORT"
+          echo '```' >> "$REPORT"
+          python -m pytest tests/ru/hse/client/TestServerless*.py -v 2>&1 | tee -a "$REPORT"
+          STATUS=${PIPESTATUS[0]}
+          echo '```' >> "$REPORT"
+          exit $STATUS
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-analysis-report
+          path: reports/static-analysis.md
+
+      - name: Publish report to GitHub step summary
+        if: always()
+        run: |
+          cat reports/static-analysis.md >> "$GITHUB_STEP_SUMMARY"
